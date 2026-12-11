@@ -23,7 +23,7 @@ CloudPulse solves this by providing a centralized **Service Health Registry** an
    - Trigger quick health check timestamps (`Record Check`) and enforce referential integrity (prevents deleting a service that is the sole dependency on an active incident).
 3. **Incident Lifecycle & Timeline Updates**
    - Report incidents linked to one or more affected services with severity levels (`low`, `medium`, `high`, `critical`).
-   - Optional automatic service status synchronization when opening or resolving an incident.
+   - Automatic service status reconciliation based on the highest-severity active incident affecting each service.
    - Interactive **Incident Detail Drawer** to publish chronological timeline updates across stages (`investigating` → `identified` → `monitoring` → `resolved`) with automatic `resolvedAt` timestamping and duration tracking.
 4. **Reliability Analytics**
    - Visual breakdowns of incidents by severity and lifecycle stage, plus per-service SLA uptime comparisons.
@@ -124,10 +124,10 @@ MERN/
 | `DELETE` | `/api/services/:id` | Delete a service (blocked if sole dependency on an active incident) |
 | `GET` | `/api/incidents` | List incidents (supports `?status=`, `?severity=`, `?serviceId=`, `?search=`) |
 | `GET` | `/api/incidents/:id` | Get incident details with populated affected services |
-| `POST` | `/api/incidents` | Open a new incident (optionally syncs affected service status) |
+| `POST` | `/api/incidents` | Open a new incident and reconcile affected service statuses |
 | `PUT` | `/api/incidents/:id` | Update incident metadata |
 | `POST` | `/api/incidents/:id/updates` | Append a timeline update and transition incident status |
-| `DELETE` | `/api/incidents/:id` | Delete an incident and restore cleared services |
+| `DELETE` | `/api/incidents/:id` | Delete an incident and reconcile affected service statuses |
 
 ---
 
@@ -211,24 +211,54 @@ npm run build:client
 
 ## AI Development Experience (Code0 VS Code Extension)
 
-> **Note before submitting:** Open this repository in VS Code with the [Code0 Extension](https://marketplace.visualstudio.com/items?itemName=frigga.code0) installed, perform 3–5 real development/review/debugging/testing activities with Code0, verify every suggestion yourself, and replace the placeholders below with your actual observations.
+Code0 was used in VS Code for five development and code-review activities. The activities included read-only architecture and quality reviews, followed by an implementation task. Code0 suggestions and changes were reviewed rather than accepted blindly.
 
-### Activity 1: Architecture & Schema Design Review
-- **How Code0 helped:** *(Describe the prompt/task you ran with Code0 on `server/src/models/`)*
-- **What I independently verified:** *(Describe what you checked in Mongoose indexes, validations, and virtual fields)*
-- **Final outcome:** *(Describe the resulting code/decision)*
+Activity 1: Project Architecture Review
 
-### Activity 2: API Error Handling & Validation
-- **How Code0 helped:** *(Describe how Code0 assisted with `errorHandler.js` or controller validation)*
-- **What I independently verified:** *(Describe the invalid payloads / ObjectId cases you tested)*
-- **Final outcome:** *(Describe the outcome)*
+Task: Review the overall MERN application architecture, including React components and state/API flow, Express routes, controllers and middleware, Mongoose models, REST data flow, validation, error handling, and existing tests.
 
-### Activity 3: React State & Component Workflow
-- **How Code0 helped:** *(Describe how Code0 helped review/refine `App.jsx` or `IncidentDetailDrawer.jsx`)*
-- **What I independently verified:** *(Describe UI flows tested in the browser)*
-- **Final outcome:** *(Describe the outcome)*
+Code0 assistance: Performed a read-only review of the project structure and the interaction between frontend, backend, and database layers.
 
-### Activity 4: Integration Testing & Edge Cases
-- **How Code0 helped:** *(Describe how Code0 assisted with `server/tests/api.test.js`)*
-- **What I independently verified:** *(Describe running `npm run test:server` and checking assertions)*
-- **Final outcome:** *(Describe the outcome)*
+Independent verification: Inspected the relevant project folders and source files to understand how requests flow from the React frontend through Express controllers to MongoDB.
+
+Outcome: Established an understanding of the existing architecture and identified areas requiring closer review. No source files were modified during this activity
+
+### Activity 2: Backend Correctness, Security, and Data Integrity Review
+
+- **Task:** Review backend controllers and middleware for correctness, validation, security concerns, and incident/service data consistency.
+- **Code0 assistance:** Performed a read-only review and highlighted issues such as inconsistent service-status restoration, severity handling, non-atomic related database updates, malformed request handling, and potentially exposed internal error details. It also identified the absence of authentication and authorization.
+- **Independent verification:** Reviewed the relevant Express controllers, route configuration, and error-handling middleware to understand the reported concerns.
+- **Outcome:** Identified backend reliability and security improvements to consider. No source files were modified and no tests were executed during this review.
+
+### Activity 3: MongoDB and Mongoose Schema Review
+
+- **Task:** Review the Service and Incident Mongoose models for schema validation, relationships, indexes, query patterns, and data-integrity concerns.
+- **Code0 assistance:** Performed a read-only schema review and identified possible inconsistencies between incident status, resolution timestamps, and service status. It also highlighted unbounded incident timelines, missing pagination, reference-cleanup concerns, and database transaction considerations.
+- **Independent verification:** Inspected the Service and Incident model definitions, their fields, validation rules, indexes, and relationships.
+- **Outcome:** Documented schema and data-integrity risks for future improvement. No source files were modified and no tests were executed during this review.
+
+### Activity 4: Testing Strategy and Edge-Case Review
+
+- **Task:** Review the existing backend integration tests and identify missing test scenarios for API workflows and edge cases.
+- **Code0 assistance:** Reviewed `server/tests/api.test.js` and identified the existing Node.js test-runner setup using Supertest and MongoDB Memory Server. It highlighted gaps involving invalid inputs, overlapping incidents, incident updates, deletion and reference handling, missing IDs, and error responses. It also noted the absence of a frontend testing framework.
+- **Independent verification:** Inspected the existing test file and confirmed the scope of the test setup and the areas requiring additional coverage.
+- **Outcome:** Created a list of testing gaps to address. This activity was a static review only; tests were not executed as part of Activity 4 and no source files were modified.
+
+### Activity 5: Incident-Driven Service Status Reconciliation
+
+- **Task:** Implement consistent service-status reconciliation based on all active incidents affecting each service, including severity precedence and incident lifecycle changes.
+- **Code0 assistance:** Code0 implemented a reconciliation helper in `server/src/controllers/incidentController.js`. It derives service status from the highest-severity active incident:
+  - Critical → `major_outage`
+  - High → `partial_outage`
+  - Medium or low → `degraded`
+  - No active incidents → `operational`
+
+  Reconciliation was connected to incident creation, updates, timeline status changes, resolution, and deletion. When an incident's affected services change, both the previous and new service sets are reconciled. The `syncServiceStatus: false` option no longer bypasses reconciliation.
+
+  Code0 also added regression coverage in `server/tests/api.test.js` for overlapping incidents, severity changes, moving incidents between services, deletion, resolution, and ignoring the synchronization opt-out.
+- **Independent verification:** Reviewed the modified controller and test file in Code0's Git Tree, inspected the reconciliation helper and lifecycle wiring, and confirmed that the two intended files were committed and pushed to the GitHub repository.
+- **Outcome:** The implementation was committed as `3216da5` (`Fix incident-driven service status reconciliation`) and pushed to the `main` branch. Code0 reported that `npm run test:server` passed with 5 tests and `npm run build:client` succeeded. These test and build results were reported by Code0; they should not be treated as independently rerun results.
+
+### Summary
+
+Five Code0 activities were completed: four read-only reviews and one implementation activity. The reviews helped identify architecture, backend, schema, and testing concerns. The implementation activity addressed incident-driven service-status consistency and added regression coverage. All changes were reviewed before being committed and pushed.
