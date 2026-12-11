@@ -140,8 +140,8 @@ MERN/
 ### 1. Clone & Install Dependencies
 
 ```bash
-git clone <your-repo-url>
-cd MERN
+git clone https://github.com/SanchitBhatiaa/CloudPulse.git
+cd CloudPulse
 npm run install:all
 ```
 
