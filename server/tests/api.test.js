@@ -120,6 +120,97 @@ describe('CloudPulse API Integration Tests', () => {
     assert.equal(summaryRes.body.data.activeIncidentsCount, 0);
   });
 
+  it('reconciles service status from the highest-severity active incidents', async () => {
+    const firstServiceRes = await request(app).post('/api/services').send({
+      name: 'Incident Sync API',
+      category: 'API',
+      region: 'us-east-1',
+      endpointUrl: 'https://api.example.com/health',
+    });
+    const secondServiceRes = await request(app).post('/api/services').send({
+      name: 'Incident Sync Worker',
+      category: 'Compute',
+      region: 'us-west-2',
+      endpointUrl: 'https://worker.example.com/health',
+    });
+    const firstServiceId = firstServiceRes.body.data._id;
+    const secondServiceId = secondServiceRes.body.data._id;
+
+    const lowIncidentRes = await request(app).post('/api/incidents').send({
+      title: 'Minor API latency',
+      description: 'A small number of requests are slower than expected.',
+      severity: 'low',
+      affectedServices: [firstServiceId],
+      syncServiceStatus: false,
+    });
+    assert.equal(lowIncidentRes.status, 201);
+    assert.equal((await Service.findById(firstServiceId)).status, 'degraded');
+    const lowIncidentId = lowIncidentRes.body.data._id;
+
+    const criticalIncidentRes = await request(app).post('/api/incidents').send({
+      title: 'API outage',
+      description: 'Requests to the service are failing.',
+      severity: 'critical',
+      affectedServices: [firstServiceId],
+    });
+    assert.equal(criticalIncidentRes.status, 201);
+    assert.equal((await Service.findById(firstServiceId)).status, 'major_outage');
+    const criticalIncidentId = criticalIncidentRes.body.data._id;
+
+    const editCriticalRes = await request(app)
+      .put(`/api/incidents/${criticalIncidentId}`)
+      .send({ severity: 'high' });
+    assert.equal(editCriticalRes.status, 200);
+    assert.equal((await Service.findById(firstServiceId)).status, 'partial_outage');
+
+    const moveIncidentRes = await request(app)
+      .put(`/api/incidents/${criticalIncidentId}`)
+      .send({ affectedServices: [secondServiceId] });
+    assert.equal(moveIncidentRes.status, 200);
+    assert.equal((await Service.findById(firstServiceId)).status, 'degraded');
+    assert.equal((await Service.findById(secondServiceId)).status, 'partial_outage');
+
+    const anotherCriticalRes = await request(app).post('/api/incidents').send({
+      title: 'Critical API regression',
+      description: 'A new failure affects API requests.',
+      severity: 'critical',
+      affectedServices: [firstServiceId],
+    });
+    assert.equal(anotherCriticalRes.status, 201);
+    assert.equal((await Service.findById(firstServiceId)).status, 'major_outage');
+
+    const deleteCriticalRes = await request(app).delete(
+      `/api/incidents/${anotherCriticalRes.body.data._id}`
+    );
+    assert.equal(deleteCriticalRes.status, 200);
+    assert.equal((await Service.findById(firstServiceId)).status, 'degraded');
+
+    const resolveLowRes = await request(app)
+      .post(`/api/incidents/${lowIncidentId}/updates`)
+      .send({
+        status: 'resolved',
+        message: 'Latency returned to normal.',
+        syncServiceStatus: false,
+      });
+    assert.equal(resolveLowRes.status, 200);
+    assert.equal((await Service.findById(firstServiceId)).status, 'operational');
+
+    const resolveMovedIncidentRes = await request(app)
+      .post(`/api/incidents/${criticalIncidentId}/updates`)
+      .send({
+        status: 'resolved',
+        message: 'Worker service recovered.',
+      });
+    assert.equal(resolveMovedIncidentRes.status, 200);
+    assert.equal((await Service.findById(secondServiceId)).status, 'operational');
+
+    const deleteResolvedRes = await request(app).delete(
+      `/api/incidents/${criticalIncidentId}`
+    );
+    assert.equal(deleteResolvedRes.status, 200);
+    assert.equal((await Service.findById(secondServiceId)).status, 'operational');
+  });
+
   it('returns 400 for malformed ObjectId and 404 for nonexistent service', async () => {
     const badIdRes = await request(app).get('/api/services/not-an-object-id');
     assert.equal(badIdRes.status, 400);
