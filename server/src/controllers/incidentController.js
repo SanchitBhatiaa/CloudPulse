@@ -11,6 +11,38 @@ const SEVERITY_TO_SERVICE_STATUS = {
   low: 'degraded',
 };
 
+const SERVICE_STATUS_PRIORITY = {
+  operational: 0,
+  degraded: 1,
+  partial_outage: 2,
+  major_outage: 3,
+};
+
+async function reconcileServiceStatuses(serviceIds) {
+  const uniqueServiceIds = [...new Set(serviceIds.map(String))];
+
+  for (const serviceId of uniqueServiceIds) {
+    const activeIncidents = await Incident.find({
+      affectedServices: serviceId,
+      status: { $ne: 'resolved' },
+    })
+      .select('severity')
+      .lean();
+
+    const status = activeIncidents.reduce((highest, incident) => {
+      const candidate = SEVERITY_TO_SERVICE_STATUS[incident.severity] || 'degraded';
+      return SERVICE_STATUS_PRIORITY[candidate] > SERVICE_STATUS_PRIORITY[highest]
+        ? candidate
+        : highest;
+    }, 'operational');
+
+    await Service.updateOne(
+      { _id: serviceId, status: { $ne: status } },
+      { $set: { status, lastCheckedAt: new Date() } }
+    );
+  }
+}
+
 async function verifyAffectedServicesExist(serviceIds) {
   if (!Array.isArray(serviceIds) || serviceIds.length === 0) {
     throw new ApiError(400, 'At least one affected service must be selected');
@@ -29,21 +61,6 @@ async function verifyAffectedServicesExist(serviceIds) {
   }
 
   return uniqueIds;
-}
-
-async function restoreOperationalStatusIfClear(serviceIds) {
-  for (const serviceId of serviceIds) {
-    const remainingActive = await Incident.exists({
-      affectedServices: serviceId,
-      status: { $ne: 'resolved' },
-    });
-    if (!remainingActive) {
-      await Service.findByIdAndUpdate(serviceId, {
-        status: 'operational',
-        lastCheckedAt: new Date(),
-      });
-    }
-  }
 }
 
 export const listIncidents = asyncHandler(async (req, res) => {
@@ -108,7 +125,6 @@ export const createIncident = asyncHandler(async (req, res) => {
     affectedServices,
     author = 'On-Call Engineer',
     initialMessage,
-    syncServiceStatus = true,
   } = req.body;
 
   const validatedServiceIds = await verifyAffectedServicesExist(affectedServices);
@@ -131,13 +147,7 @@ export const createIncident = asyncHandler(async (req, res) => {
     ],
   });
 
-  if (syncServiceStatus && status !== 'resolved') {
-    const mappedStatus = SEVERITY_TO_SERVICE_STATUS[severity] || 'degraded';
-    await Service.updateMany(
-      { _id: { $in: validatedServiceIds } },
-      { status: mappedStatus, lastCheckedAt: now }
-    );
-  }
+  await reconcileServiceStatuses(validatedServiceIds);
 
   const populated = await incident.populate(
     'affectedServices',
@@ -157,6 +167,7 @@ export const updateIncident = asyncHandler(async (req, res) => {
   }
 
   const { title, description, severity, affectedServices } = req.body;
+  const previousServiceIds = incident.affectedServices.map(String);
 
   if (title !== undefined) incident.title = title;
   if (description !== undefined) incident.description = description;
@@ -166,6 +177,10 @@ export const updateIncident = asyncHandler(async (req, res) => {
   }
 
   await incident.save();
+  await reconcileServiceStatuses([
+    ...previousServiceIds,
+    ...incident.affectedServices.map(String),
+  ]);
   await incident.populate('affectedServices', 'name category region status');
 
   res.json({
@@ -175,7 +190,7 @@ export const updateIncident = asyncHandler(async (req, res) => {
 });
 
 export const addIncidentUpdate = asyncHandler(async (req, res) => {
-  const { status, message, author = 'On-Call Engineer', syncServiceStatus = true } = req.body;
+  const { status, message, author = 'On-Call Engineer' } = req.body;
 
   if (!status || !INCIDENT_STATUSES.includes(status)) {
     throw new ApiError(
@@ -205,18 +220,7 @@ export const addIncidentUpdate = asyncHandler(async (req, res) => {
   }
 
   await incident.save();
-
-  if (syncServiceStatus) {
-    if (status === 'resolved') {
-      await restoreOperationalStatusIfClear(incident.affectedServices);
-    } else {
-      const mappedStatus = SEVERITY_TO_SERVICE_STATUS[incident.severity] || 'degraded';
-      await Service.updateMany(
-        { _id: { $in: incident.affectedServices } },
-        { status: mappedStatus, lastCheckedAt: now }
-      );
-    }
-  }
+  await reconcileServiceStatuses(incident.affectedServices);
 
   await incident.populate('affectedServices', 'name category region status');
 
@@ -234,7 +238,7 @@ export const deleteIncident = asyncHandler(async (req, res) => {
 
   const affectedServiceIds = [...incident.affectedServices];
   await incident.deleteOne();
-  await restoreOperationalStatusIfClear(affectedServiceIds);
+  await reconcileServiceStatuses(affectedServiceIds);
 
   res.json({
     success: true,
