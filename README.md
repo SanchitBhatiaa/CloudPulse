@@ -205,8 +205,21 @@ npm run build:client
 
 ## Screenshots / Demonstration
 
-> *Add 2–3 screenshots or a short Loom/screen-recording link here showing the Overview Dashboard, Service Creation Modal, and Incident Timeline Drawer in action.*
+## Application Screenshots
 
+The following screenshots demonstrate the main CloudPulse application workflows.
+
+### 1. Overview Dashboard
+![CloudPulse Overview Dashboard](docs/screenshots/dashboard.png)
+
+### 2. Service Creation Modal
+![Service Creation Modal](docs/screenshots/service-modal.png)
+
+### 3. Incident Timeline Drawer
+![Incident Timeline Drawer](docs/screenshots/incident-timeline.png)
+
+### 4. Analytics Dashboard
+![CloudPulse Analytics](docs/screenshots/analytics.png)
 ---
 
 ## AI Development Experience (Code0 VS Code Extension)
